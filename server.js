@@ -26,6 +26,7 @@ function readBody(req, cb) {
     cb(o);
   });
 }
+function r_status(b) { return 'waiting'; }
 function str(v, n) { return String(v == null ? '' : v).slice(0, n); }
 function num(v) { v = Number(v); return isFinite(v) ? v : 0; }
 
@@ -58,15 +59,27 @@ function advance(r) {
   }
 }
 
+function pub(p) {
+  const v = p.veh || {};
+  return { name: p.name, dist: p.dist, speed: p.speed, done: p.done, time: p.time, ready: p.ready,
+    x: p.x, z: p.z, hd: p.hd,
+    vname: v.name || '', vspec: v.spec || '', vparts: v.parts || '', vmotor: v.motor || 0,
+    vskin: v.skin || 0, vshirt: v.shirt || 0 };
+}
+
 function view(r, uid) {
-  let other = null;
+  const others = [];
   Object.keys(r.players).forEach(function (u) {
-    if (u !== uid) {
-      const p = r.players[u];
-      other = { name: p.name, dist: p.dist, speed: p.speed, done: p.done, time: p.time, ready: p.ready };
-    }
+    if (u !== uid) others.push(pub(r.players[u]));
   });
-  return { now: Date.now(), status: r.status, startAt: r.startAt, mode: r.mode, other: other };
+  return { now: Date.now(), status: r.status, startAt: r.startAt, mode: r.mode, kind: r.kind,
+    other: others[0] || null, others: others };
+}
+
+function maxPlayers(r) { return r.kind === 'roam' ? 4 : 2; }
+function newPlayer(b) {
+  return { name: str(b.name, 24), dist: 0, speed: 0, ready: false, done: false, time: 0, seen: Date.now(),
+    x: 0, z: 0, hd: 0, veh: null };
 }
 
 const server = http.createServer(function (req, res) {
@@ -78,18 +91,21 @@ const server = http.createServer(function (req, res) {
     return;
   }
   if (req.method === 'GET' && url === '/posts') {
+    const m = /[?&]uid=([^&]*)/.exec(req.url);
+    const me = m ? decodeURIComponent(m[1]).slice(0, 40) : '';
     const out = posts.slice(-40).reverse().map(function (p) {
-      return { id: p.id, user: p.user, name: p.name, text: p.text, os: p.os, followers: p.followers, likes: p.likes, t: p.t };
+      return { id: p.id, user: p.user, name: p.name, text: p.text, os: p.os, followers: p.followers, likes: p.likes,
+        t: p.t, liked: p.likedBy.indexOf(me) >= 0, mine: !!me && p.uid === me };
     });
     send(res, 200, { posts: out });
     return;
   }
   if (req.method === 'GET' && url === '/rooms') {
     const list = Object.keys(rooms).map(function (id) { return rooms[id]; })
-      .filter(function (r) { return Object.keys(r.players).length === 1; })
+      .filter(function (r) { const n = Object.keys(r.players).length; return n >= 1 && n < maxPlayers(r); })
       .map(function (r) {
         const p = r.players[Object.keys(r.players)[0]];
-        return { id: r.id, mode: r.mode, name: p.name };
+        return { id: r.id, mode: r.mode, kind: r.kind, name: p.name, count: Object.keys(r.players).length };
       });
     send(res, 200, { rooms: list });
     return;
@@ -103,7 +119,7 @@ const server = http.createServer(function (req, res) {
       const p = {
         id: String(Date.now()) + Math.floor(Math.random() * 1000),
         user: str(b.user, 24), name: str(b.name, 24), text: str(b.text, 140),
-        os: str(b.os, 30), followers: num(b.followers), likes: 0, likedBy: [], t: Date.now()
+        uid: uid, os: str(b.os, 30), followers: num(b.followers), likes: 0, likedBy: [], t: Date.now()
       };
       posts.push(p);
       savePosts();
@@ -111,21 +127,33 @@ const server = http.createServer(function (req, res) {
     } else if (url === '/like') {
       const p = posts.filter(function (x) { return x.id === b.id; })[0];
       if (!p) { send(res, 404, { error: 'tidak ada' }); return; }
-      if (p.likedBy.indexOf(uid) < 0) { p.likedBy.push(uid); p.likes = p.likedBy.length; savePosts(); }
-      send(res, 200, { ok: true, likes: p.likes });
+      const at = p.likedBy.indexOf(uid);
+      if (at < 0) p.likedBy.push(uid);          // suka
+      else p.likedBy.splice(at, 1);             // batal suka
+      p.likes = p.likedBy.length;
+      savePosts();
+      send(res, 200, { ok: true, likes: p.likes, liked: at < 0 });
+    } else if (url === '/post/delete') {
+      // Semua pemain di server ini bisa menghapus postingan (server untuk teman sendiri).
+      const at = posts.map(function (x) { return x.id; }).indexOf(b.id);
+      if (at < 0) { send(res, 404, { error: 'tidak ada' }); return; }
+      posts.splice(at, 1);
+      savePosts();
+      send(res, 200, { ok: true });
     } else if (url === '/room/create') {
       if (!uid) { send(res, 400, { error: 'uid' }); return; }
       const id = Math.random().toString(36).slice(2, 7).toUpperCase();
-      const r = { id: id, mode: b.mode === 'onthel' ? 'onthel' : 'drag', created: Date.now(), status: 'waiting', startAt: 0, players: {} };
-      r.players[uid] = { name: str(b.name, 24), dist: 0, speed: 0, ready: false, done: false, time: 0, seen: Date.now() };
+      const r = { id: id, mode: b.mode === 'onthel' ? 'onthel' : 'drag', kind: b.kind === 'roam' ? 'roam' : 'race',
+        created: Date.now(), status: r_status(b), startAt: 0, players: {} };
+      r.players[uid] = newPlayer(b);
       rooms[id] = r;
-      send(res, 200, { id: id, mode: r.mode });
+      send(res, 200, { id: id, mode: r.mode, kind: r.kind });
     } else if (url === '/room/join') {
       const r = rooms[str(b.id, 10)];
       if (!r) { send(res, 404, { error: 'Room tidak ada' }); return; }
-      if (!r.players[uid] && Object.keys(r.players).length >= 2) { send(res, 409, { error: 'Room penuh' }); return; }
-      r.players[uid] = { name: str(b.name, 24), dist: 0, speed: 0, ready: false, done: false, time: 0, seen: Date.now() };
-      send(res, 200, { id: r.id, mode: r.mode });
+      if (!r.players[uid] && Object.keys(r.players).length >= maxPlayers(r)) { send(res, 409, { error: 'Room penuh' }); return; }
+      r.players[uid] = newPlayer(b);
+      send(res, 200, { id: r.id, mode: r.mode, kind: r.kind });
     } else if (url === '/room/leave') {
       const r = rooms[str(b.id, 10)];
       if (r) {
@@ -138,16 +166,22 @@ const server = http.createServer(function (req, res) {
       const p = r && r.players[uid];
       if (!p) { send(res, 404, { error: 'tidak di room' }); return; }
       p.seen = Date.now();
-      p.ready = b.ready === true;
-      if (r.status === 'racing' || r.status === 'countdown') {
-        p.dist = num(b.dist);
-        p.speed = num(b.speed);
+      p.veh = { name: str(b.vname, 40), spec: str(b.vspec, 160), parts: str(b.vparts, 8), motor: num(b.vmotor),
+        skin: num(b.vskin), shirt: num(b.vshirt) };
+      if (r.kind === 'roam') {
+        p.x = num(b.x); p.z = num(b.z); p.hd = num(b.hd); p.speed = num(b.speed);
+      } else {
+        p.ready = b.ready === true;
+        if (r.status === 'racing' || r.status === 'countdown') {
+          p.dist = num(b.dist);
+          p.speed = num(b.speed);
+        }
+        if (r.status === 'racing' && b.done === true && !p.done) {
+          p.done = true;
+          p.time = num(b.time);
+        }
+        advance(r);
       }
-      if (r.status === 'racing' && b.done === true && !p.done) {
-        p.done = true;
-        p.time = num(b.time);
-      }
-      advance(r);
       send(res, 200, view(r, uid));
     } else {
       send(res, 404, { error: 'not found' });
