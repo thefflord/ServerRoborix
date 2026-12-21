@@ -64,7 +64,8 @@ function pub(p) {
   return { name: p.name, dist: p.dist, speed: p.speed, done: p.done, time: p.time, ready: p.ready,
     x: p.x, z: p.z, hd: p.hd,
     vname: v.name || '', vspec: v.spec || '', vparts: v.parts || '', vmotor: v.motor || 0,
-    vskin: v.skin || 0, vshirt: v.shirt || 0 };
+    vskin: v.skin || 0, vshirt: v.shirt || 0,
+    vacc: v.acc || '', vup: v.up || 0, vcst: v.cst || 0, vtaunt: v.taunt || 0, vtidx: v.tidx || 0 };
 }
 
 function view(r, uid) {
@@ -167,7 +168,8 @@ const server = http.createServer(function (req, res) {
       if (!p) { send(res, 404, { error: 'tidak di room' }); return; }
       p.seen = Date.now();
       p.veh = { name: str(b.vname, 40), spec: str(b.vspec, 160), parts: str(b.vparts, 8), motor: num(b.vmotor),
-        skin: num(b.vskin), shirt: num(b.vshirt) };
+        skin: num(b.vskin), shirt: num(b.vshirt),
+        acc: str(b.vacc, 8), up: num(b.vup), cst: num(b.vcst), taunt: num(b.vtaunt), tidx: num(b.vtidx) };
       if (r.kind === 'roam') {
         p.x = num(b.x); p.z = num(b.z); p.hd = num(b.hd); p.speed = num(b.speed);
       } else {
